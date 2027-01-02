@@ -16,8 +16,8 @@ namespace Terminal.Gui.App;
 ///         In the built-in application, a concurrent <see cref="IDisposable.Dispose"/> normally waits
 ///         for the disposing thread to finish. Calls on that thread, from a main loop callback (such as an
 ///         input handler, timeout, queued Invoke or drawing callback), or from a <see cref="SessionBegun"/>
-///         handler return immediately. This lets the callback finish so the disposing thread can complete
-///         cleanup and rethrow the first failure.
+///         or <see cref="End"/> callback return immediately. This lets the callback finish so the disposing
+///         thread can complete cleanup and rethrow the first failure.
 ///     </para>
 /// </remarks>
 public interface IApplication : IDisposable

@@ -14,11 +14,6 @@ public class SessionToken
     /// </summary>
     public IRunnable? Runnable { get; internal set; }
 
-    // Protected by the application's session stack lock. A reset can require completion
-    // while the End claim is held by a cancellable notification on another thread.
-    internal bool EndClaimed { get; set; }
-    internal bool EndRequired { get; set; }
-
     private bool _isDispatchClosed;
 
     /// <summary>Whether this session has stopped accepting and running owned dispatches.</summary>

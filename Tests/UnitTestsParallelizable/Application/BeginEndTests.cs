@@ -1467,6 +1467,86 @@ public class ApplicationImplBeginEndTests (ITestOutputHelper output)
         }
     }
 
+    // Codex - GPT-6
+    [Theory]
+    [InlineData ("changing")]
+    [InlineData ("changed")]
+    [InlineData ("throw")]
+    public void Dispose_WaitsForEndOnAnotherThread (string stage)
+    {
+        IApplication app = Application.Create ().Init (DriverRegistry.Names.ANSI);
+        using Runnable runnable = new ();
+        SessionToken token = app.Begin (runnable)!;
+        using ManualResetEventSlim entered = new ();
+        using ManualResetEventSlim finish = new ();
+        TimeSpan timeout = TimeSpan.FromSeconds (5);
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        InvalidOperationException failure = new ("Stop failed");
+        Exception? endFailure = null;
+        Exception? disposeFailure = null;
+        Thread ending = new (() => endFailure = Record.Exception (() => app.End (token))) { IsBackground = true };
+        Thread disposing = new (() => disposeFailure = Record.Exception (app.Dispose)) { IsBackground = true };
+
+        if (stage == "changed")
+        {
+            // The token has already been popped, but the last notifications still need the driver.
+            runnable.IsRunningChanged += (_, _) => BlockEnd ();
+        }
+        else
+        {
+            runnable.IsRunningChanging += (_, args) =>
+                                          {
+                                              BlockEnd ();
+                                              args.Cancel = true;
+
+                                              if (stage == "throw")
+                                              {
+                                                  throw failure;
+                                              }
+                                          };
+        }
+
+        ending.Start ();
+
+        try
+        {
+            Assert.True (entered.Wait (timeout, cancellation));
+
+            // StopAll is the first reset step, even when End has already popped the last token.
+            object timer = app.AddTimeout (TimeSpan.FromMinutes (1), () => false)!;
+            Assert.NotNull (app.TimedEvents!.GetTimeout (timer));
+            disposing.Start ();
+            Assert.True (SpinWait.SpinUntil (() => app.TimedEvents.GetTimeout (timer) is null, timeout));
+            Assert.False (disposing.Join (TimeSpan.FromMilliseconds (100)));
+            Assert.NotNull (app.Driver);
+            Assert.Same (runnable, token.Runnable);
+        }
+        finally
+        {
+            finish.Set ();
+        }
+
+        Assert.True (ending.Join (timeout));
+        Assert.True (disposing.Join (timeout));
+        Assert.Same (stage == "throw" ? failure : null, endFailure);
+        Assert.Null (disposeFailure);
+        Assert.False (runnable.IsRunning);
+        Assert.Null (token.Runnable);
+        Assert.Null (app.Driver);
+
+        return;
+
+        void BlockEnd ()
+        {
+            entered.Set ();
+            Assert.True (finish.Wait (timeout, cancellation));
+
+            // The disposing thread is waiting for this callback to return.
+            app.Dispose ();
+            Assert.NotNull (app.Driver);
+        }
+    }
+
     private static Exception? OnWorker (Action action)
     {
         Exception? error = null;

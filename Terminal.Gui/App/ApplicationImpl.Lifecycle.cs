@@ -110,6 +110,9 @@ internal partial class ApplicationImpl
 
     #region IDisposable Implementation
 
+    private bool HoldsTeardownLock => Coordinator is IRenderGateOwner { IsRenderGateHeldByCurrentThread: true }
+                                      || _sessionStackLock.IsHeldByCurrentThread || _dispatchLock.IsHeldByCurrentThread;
+
     private readonly Lock _disposeLock = new ();
     private bool _disposed;
     private int _disposingThreadId;
@@ -171,11 +174,10 @@ internal partial class ApplicationImpl
         {
             // Stop needs the render gate. Begin raises SessionBegun under the session lock,
             // and dispatch checks can read custom IRunnable state under the dispatch lock.
-            // Waiting while holding any of these locks can block the disposing thread.
-            if (Coordinator is IRenderGateOwner { IsRenderGateHeldByCurrentThread: true }
-                || _sessionStackLock.IsHeldByCurrentThread || _dispatchLock.IsHeldByCurrentThread)
+            // Reset also waits for End callbacks, so their owners must be free to return.
+            if (HoldsTeardownLock || IsEndingSessionOnCurrentThread ())
             {
-                Logging.Debug ("Concurrent Dispose returned because the caller holds a lock needed by teardown.");
+                Logging.Debug ("Concurrent Dispose returned because teardown needs the caller to return.");
 
                 return;
             }
@@ -286,6 +288,8 @@ internal partial class ApplicationImpl
         {
             RunCollectingFailure (() => EndSession (token, force: true), ref failure);
         }
+
+        WaitForSessionEnds ();
 
         // === 2. Close and dispose popovers owned by the application ===
         RunCollectingFailure (() => Popovers?.Dispose (), ref failure);

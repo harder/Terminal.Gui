@@ -458,12 +458,74 @@ internal partial class ApplicationImpl
 
     #region Session Lifecycle - End
 
+    // Keep claims through the final notifications, even after the token leaves SessionStack.
+    // Access to the claims and their completion sources is protected by _sessionStackLock.
+    private readonly Dictionary<SessionToken, SessionEnd> _endingSessions = [];
+
+    private sealed class SessionEnd (ApplicationImpl app, SessionToken token) : IDisposable
+    {
+        public int ThreadId { get; } = Environment.CurrentManagedThreadId;
+        public bool Required { get; set; }
+
+        private TaskCompletionSource? _completion;
+        public Task Completion => (_completion ??= new (TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+        public void Dispose ()
+        {
+            lock (app._sessionStackLock)
+            {
+                // A veto releases the claim inside the lock. Another End may already own the token.
+                if (!app._endingSessions.TryGetValue (token, out SessionEnd? owner) || owner != this)
+                {
+                    return;
+                }
+
+                app._endingSessions.Remove (token);
+                _completion?.SetResult ();
+            }
+        }
+    }
+
+    private bool IsEndingSessionOnCurrentThread ()
+    {
+        lock (_sessionStackLock)
+        {
+            return _endingSessions.Values.Any (end => end.ThreadId == Environment.CurrentManagedThreadId);
+        }
+    }
+
+    private void WaitForSessionEnds ()
+    {
+        // A callback cannot wait for itself or for another End that needs a lock it holds.
+        if (HoldsTeardownLock || IsEndingSessionOnCurrentThread ())
+        {
+            return;
+        }
+
+        Task [] pending;
+
+        lock (_sessionStackLock)
+        {
+            if (_endingSessions.Count == 0)
+            {
+                return;
+            }
+
+            pending = [.. _endingSessions.Values.Select (end => end.Completion)];
+        }
+
+        // Shutdown has blocked Begin and forced every session in the snapshot to stop.
+        // Let the owners finish callbacks and release their claims outside the lock.
+        Task.WhenAll (pending).GetAwaiter ().GetResult ();
+    }
+
     /// <inheritdoc/>
     public void End (SessionToken token) => EndSession (token, force: false);
 
     private void EndSession (SessionToken token, bool force)
     {
         ArgumentNullException.ThrowIfNull (token);
+        using SessionEnd end = new (this, token) { Required = force };
         IRunnable runnable;
         bool started;
         EventHandler<SessionTokenEventArgs>? sessionEnded;
@@ -479,10 +541,10 @@ internal partial class ApplicationImpl
                 return;
             }
 
-            token.EndRequired |= force;
-
-            if (token.EndClaimed)
+            if (_endingSessions.TryGetValue (token, out SessionEnd? owner))
             {
+                owner.Required |= force;
+
                 // Reset releases the top reference. The in-flight End owns the final notifications.
                 if (force && ReferenceEquals (TopRunnable, activeRunnable))
                 {
@@ -492,7 +554,7 @@ internal partial class ApplicationImpl
                 return;
             }
 
-            token.EndClaimed = true;
+            _endingSessions.Add (token, end);
             runnable = activeRunnable;
             started = runnable.IsRunning;
             sessionEnded = SessionEnded;
@@ -528,11 +590,11 @@ internal partial class ApplicationImpl
 
             lock (_sessionStackLock)
             {
-                mustEnd = token.EndRequired;
+                mustEnd = end.Required;
 
                 if (!mustEnd)
                 {
-                    token.EndClaimed = false;
+                    end.Dispose ();
                 }
             }
 
@@ -555,9 +617,9 @@ internal partial class ApplicationImpl
         // CRITICAL SECTION - Atomic stack + cached state update
         lock (_sessionStackLock)
         {
-            if (!stopping && !token.EndRequired)
+            if (!stopping && !end.Required)
             {
-                token.EndClaimed = false;
+                end.Dispose ();
                 failure?.Throw ();
 
                 return;
