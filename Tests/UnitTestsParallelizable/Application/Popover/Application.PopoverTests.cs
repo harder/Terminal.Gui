@@ -934,9 +934,10 @@ public class ApplicationPopoverTests
 
     // Codex - GPT-6
     [Theory]
-    [InlineData (true)]
-    [InlineData (false)]
-    public void End_ReleasesGrabOnlyForDismissedPopover (bool reopen)
+    [InlineData (true, false)]
+    [InlineData (true, true)]
+    [InlineData (false, false)]
+    public void End_ReleasesGrabOnlyForDismissedPopover (bool reopen, bool deregister)
     {
         using IApplication app = Application.Create ().Init (DriverRegistry.Names.ANSI);
         using Runnable runnable = new ();
@@ -947,9 +948,15 @@ public class ApplicationPopoverTests
         popover.Add (target);
         popovers.Register (popover);
         popovers.Show (popover);
+        if (deregister)
+        {
+            popover.VisibleChanging += (_, _) => popovers.Show (popover);
+            popover.VisibleChanged += (_, _) => popovers.DeRegister (popover);
+        }
+
         runnable.IsRunningChanging += (_, _) =>
                                       {
-                                          if (reopen)
+                                          if (reopen && !deregister)
                                           {
                                               popovers.Show (popover);
                                           }
@@ -959,6 +966,16 @@ public class ApplicationPopoverTests
                                       };
 
         app.End (token);
+
+        if (deregister)
+        {
+            Assert.False (popovers.IsRegistered (popover));
+            Assert.False (popover.Visible);
+            Assert.False (app.Mouse.IsGrabbed (target));
+            popover.Dispose ();
+
+            return;
+        }
 
         Assert.Equal (reopen, popover.Visible);
         Assert.Equal (reopen, app.Mouse.IsGrabbed (target));

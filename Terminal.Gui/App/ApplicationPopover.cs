@@ -202,7 +202,8 @@ public sealed class ApplicationPopover : IDisposable
         popoverView.App?.TopRunnableView?.SetNeedsDraw ();
 
         // A grab on a SubView survives setting Visible on the popover itself.
-        if (popoverView.Visible || _pendingShow == presentation.View || App is not { Initialized: true, Mouse: ApplicationMouse mouse })
+        if (popoverView.Visible || (_pendingShow == presentation.View && IsRegistered (_pendingShow))
+            || App is not { Initialized: true, Mouse: ApplicationMouse mouse })
         {
             return;
         }
