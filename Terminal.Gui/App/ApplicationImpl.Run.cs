@@ -577,8 +577,8 @@ internal partial class ApplicationImpl
             {
                 SessionStack!.TryPop (out _);
 
-                // Discard sessions that ended while beneath this one so the nearest running session becomes top.
-                while (SessionStack?.TryPeek (out SessionToken? endedToken) == true && endedToken.Runnable is not { IsRunning: true })
+                // A session still inside SessionBegun has not started running yet. Only prune closed sessions.
+                while (SessionStack?.TryPeek (out SessionToken? endedToken) == true && endedToken.IsDispatchClosed)
                 {
                     SessionStack.TryPop (out _);
                 }

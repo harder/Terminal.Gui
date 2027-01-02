@@ -1424,6 +1424,49 @@ public class ApplicationImplBeginEndTests (ITestOutputHelper output)
         }
     }
 
+    // Codex - GPT-6
+    [Fact]
+    public void Begin_AbortedNestedSession_PreservesStartingOuterSession ()
+    {
+        using IApplication app = Application.Create ().Init (DriverRegistry.Names.ANSI);
+        using Runnable outer = new ();
+        using Runnable inner = new ();
+        app.SessionBegun += OnBegun;
+        SessionToken? token;
+
+        try
+        {
+            token = app.Begin (outer);
+        }
+        finally
+        {
+            app.SessionBegun -= OnBegun;
+        }
+
+        Assert.NotNull (token);
+        Assert.Same (token, Assert.Single (app.SessionStack!));
+        Assert.Same (outer, app.TopRunnable);
+        Assert.True (outer.IsRunning);
+        Assert.True (outer.IsModal);
+        Assert.True (token.IsDispatchActive);
+        app.End (token);
+        Assert.Empty (app.SessionStack!);
+
+        return;
+
+        void OnBegun (object? sender, SessionTokenEventArgs args)
+        {
+            if (args.State.Runnable == inner)
+            {
+                app.End (args.State);
+
+                return;
+            }
+
+            Assert.Null (app.Begin (inner));
+        }
+    }
+
     private static Exception? OnWorker (Action action)
     {
         Exception? error = null;
